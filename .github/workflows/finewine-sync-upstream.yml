@@ -1,0 +1,62 @@
+name: FineWine Sync Upstream
+
+on:
+  schedule:
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Only check rebase without pushing'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  issues: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout finewine branch
+        uses: actions/checkout@v4
+        with:
+          ref: finewine
+          fetch-depth: 0
+
+      - name: Fetch upstream and mirror dev-v2
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream https://github.com/MaaAssistantArknights/MaaAssistantArknights.git
+          git fetch upstream dev-v2 --tags
+
+          if [ "${{ inputs.dry_run }}" != "true" ]; then
+            git push origin refs/remotes/upstream/dev-v2:refs/heads/dev-v2
+          fi
+
+          if git merge-base --is-ancestor upstream/dev-v2 HEAD; then
+            echo "finewine is already up-to-date with upstream/dev-v2."
+            exit 0
+          fi
+
+          if git rebase upstream/dev-v2; then
+            echo "Rebase succeeded cleanly."
+            if [ "${{ inputs.dry_run }}" != "true" ]; then
+              git push --force-with-lease origin HEAD:finewine
+            fi
+          else
+            CONFLICTS="$(git diff --name-only --diff-filter=U || true)"
+            git rebase --abort || true
+            BODY=$(printf "Automated rebase of \`finewine\` onto \`upstream/dev-v2\` hit conflicts.\n\nConflicted files:\n\`\`\`\n%s\n\`\`\`\n\nRun locally:\n\`\`\`bash\ngit fetch upstream dev-v2 && git checkout finewine && git rebase upstream/dev-v2\n\`\`\`" "$CONFLICTS")
+            EXISTING="$(gh issue list --state open --search 'in:title "[FineWine Sync] Upstream rebase conflict"' --json number --jq '.[0].number // empty')"
+            if [ -n "$EXISTING" ]; then
+              gh issue comment "$EXISTING" --body "$BODY"
+            else
+              gh issue create --title "[FineWine Sync] Upstream rebase conflict (dev-v2)" --body "$BODY"
+            fi
+            exit 1
+          fi

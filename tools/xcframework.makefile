@@ -10,6 +10,12 @@ XCFRAMEWORKS := $(BUILD_DIR)/MaaCore.xcframework \
                 $(BUILD_DIR)/ONNXRuntime.xcframework \
                 $(BUILD_DIR)/OpenCV.xcframework
 
+ifeq ($(MAA_DEBUG), 1)
+ifneq ($(wildcard install-$(ARCH)/libfinewine_bridge.dylib),)
+XCFRAMEWORKS += $(BUILD_DIR)/finewine_bridge.xcframework
+endif
+endif
+
 .PHONY: all clean
 
 all: $(XCFRAMEWORKS) $(BUILD_DIR)/compile_commands.json
@@ -38,6 +44,12 @@ $(BUILD_DIR)/fastdeploy_ppocr.xcframework: $(call get_srcs,libfastdeploy_ppocr.d
 $(BUILD_DIR)/Dawn.xcframework: $(call get_srcs,libwebgpu_dawn.dylib)
 $(BUILD_DIR)/ONNXRuntime.xcframework: $(call get_srcs,libonnxruntime*.dylib)
 $(BUILD_DIR)/OpenCV.xcframework: $(call get_srcs,libopencv*.dylib)
+
+ifeq ($(MAA_DEBUG), 1)
+ifneq ($(wildcard install-$(ARCH)/libfinewine_bridge.dylib),)
+$(BUILD_DIR)/finewine_bridge.xcframework: $(call get_srcs,libfinewine_bridge.dylib)
+endif
+endif
 
 $(BUILD_DIR)/MaaCore.xcframework: EXTRA_ARGS := -headers include
 

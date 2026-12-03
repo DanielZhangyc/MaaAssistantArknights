@@ -26,6 +26,9 @@ enum class ControllerType
 #ifdef __ANDROID__
     MaaFwAndroidNative,
 #endif
+#if ASST_WITH_FINEWINE
+    FineWine,
+#endif
 };
 
 class ControllerAPI

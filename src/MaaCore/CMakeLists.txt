@@ -30,6 +30,7 @@ endif()
 target_compile_definitions(MaaCore PRIVATE ASST_WITH_EMULATOR_EXTRAS=$<BOOL:${WITH_EMULATOR_EXTRAS}>)
 target_compile_definitions(MaaCore PUBLIC ASST_WITH_EXTRA_CALLERS=$<BOOL:${WITH_EXTRA_CALLERS}>)
 target_compile_definitions(MaaCore PRIVATE ASST_WITH_MAC_SCK=$<BOOL:${WITH_MAC_SCK}>)
+target_compile_definitions(MaaCore PRIVATE ASST_WITH_FINEWINE=$<BOOL:${WITH_FINEWINE_BRIDGE}>)
 
 target_include_directories(MaaCore PUBLIC ${PROJECT_SOURCE_DIR}/include PRIVATE .)
 add_dependencies(MaaCore MaaUtils)
@@ -74,6 +75,28 @@ if(APPLE AND WITH_MAC_SCK)
                                   "-framework CoreMedia"
                                   "-framework CoreVideo"
                                   "-framework ScreenCaptureKit")
+endif()
+
+if(APPLE AND WITH_FINEWINE_BRIDGE)
+    set(_fw_bridge_lib "${FINEWINE_BRIDGE_LIB_DIR}/libfinewine_bridge.dylib")
+    if(NOT EXISTS "${_fw_bridge_lib}")
+        message(FATAL_ERROR "libfinewine_bridge.dylib not found at ${_fw_bridge_lib}. Build finewine_bridge first.")
+    endif()
+    add_library(finewine_bridge SHARED IMPORTED)
+    set_target_properties(finewine_bridge PROPERTIES
+        IMPORTED_LOCATION "${_fw_bridge_lib}"
+        INTERFACE_INCLUDE_DIRECTORIES "${FINEWINE_BRIDGE_DIR}/include"
+    )
+    target_link_libraries(MaaCore finewine_bridge)
+    add_custom_command(
+        TARGET MaaCore
+        POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${_fw_bridge_lib}"
+        $<TARGET_FILE_DIR:MaaCore>/libfinewine_bridge.dylib
+        COMMENT "Copying libfinewine_bridge.dylib next to MaaCore"
+    )
+    install(PROGRAMS "${_fw_bridge_lib}" DESTINATION .)
 endif()
 
 if(MSVC)

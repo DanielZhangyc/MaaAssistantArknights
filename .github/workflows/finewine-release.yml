@@ -1,0 +1,63 @@
+name: FineWine macOS arm64 Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v5.x.y-finewine.1)'
+        required: true
+        type: string
+  push:
+    tags:
+      - '*-finewine*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-maacore:
+    runs-on: macos-15
+    steps:
+      - name: Checkout MaaAssistantArknights
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          path: MaaAssistantArknights
+
+      - name: Checkout finewine_bridge from Endfield_FineWine
+        uses: actions/checkout@v4
+        with:
+          repository: DanielZhangyc/Endfield_FineWine
+          ref: feat/winemac-automation-bridge
+          sparse-checkout: bridge/finewine_bridge
+          path: Endfield_FineWine
+
+      - name: Build libfinewine_bridge.dylib
+        run: |
+          cmake -S Endfield_FineWine/bridge/finewine_bridge -B Endfield_FineWine/bridge/finewine_bridge/build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build Endfield_FineWine/bridge/finewine_bridge/build --target finewine_bridge
+
+      - name: Setup MaaDeps & Build MaaCore
+        working-directory: MaaAssistantArknights
+        run: |
+          python3 tools/maadeps-download.py arm64-osx
+          cmake -B build-arm64 -G "Ninja Multi-Config" \
+            -DWITH_FINEWINE_BRIDGE=ON \
+            -DFINEWINE_BRIDGE_DIR="$GITHUB_WORKSPACE/Endfield_FineWine/bridge/finewine_bridge" \
+            -DCMAKE_OSX_ARCHITECTURES=arm64
+          cmake --build build-arm64 --config Release --target MaaCore smoke_test -j
+          cmake --install build-arm64 --config Release --prefix install-arm64
+          ./install-arm64/smoke_test
+          make -f tools/xcframework.makefile all
+
+      - name: Package & Publish Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ inputs.tag || github.ref_name }}"
+          tar -czf "MaaCore-${TAG}-macos-arm64.tar.gz" \
+            -C MaaAssistantArknights install-arm64 build
+          gh release create "$TAG" "MaaCore-${TAG}-macos-arm64.tar.gz" \
+            --title "MaaCore ${TAG} (macOS arm64 FineWine)" \
+            --notes "Release build of MaaCore + 7 xcframeworks with FineWine background automation bridge." \
+            || gh release upload "$TAG" "MaaCore-${TAG}-macos-arm64.tar.gz" --clobber
