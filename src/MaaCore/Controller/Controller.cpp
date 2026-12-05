@@ -36,6 +36,9 @@
 #ifdef __ANDROID__
 #include "MaaFwAndroidNativeController.h"
 #endif
+#if ASST_WITH_FINEWINE
+#include "FineWineController.h"
+#endif
 
 #include "Common/AsstTypes.h"
 #include "Utils/Logger.hpp"
@@ -77,6 +80,10 @@ std::shared_ptr<asst::ControllerAPI>
         case ControllerType::MaaFwAndroidNative:
             Log.debug("Use Android");
             return std::make_shared<MaaFwAndroidNativeController>(m_callback, m_inst);
+#endif
+#if ASST_WITH_FINEWINE
+        case ControllerType::FineWine:
+            return std::make_shared<FineWineController>(m_callback, m_inst, platform_type);
 #endif
         default:
             return nullptr;
@@ -180,12 +187,14 @@ bool asst::Controller::stop_game(const std::string& client_type)
 bool asst::Controller::click(const Point& p)
 {
     CHECK_EXIST(m_controller, false);
+    CHECK_EXIST(m_scale_proxy, false);
     return m_scale_proxy->click(p);
 }
 
 bool asst::Controller::click(const Rect& rect)
 {
     CHECK_EXIST(m_controller, false);
+    CHECK_EXIST(m_scale_proxy, false);
     return m_scale_proxy->click(rect);
 }
 
@@ -210,6 +219,7 @@ bool asst::Controller::swipe(
     bool with_pause)
 {
     CHECK_EXIST(m_controller, false);
+    CHECK_EXIST(m_scale_proxy, false);
     return m_scale_proxy
         ->swipe(p1, p2, duration, extra_swipe, slope_in, slope_out, resolve_swipe_with_pause(with_pause));
 }
@@ -225,6 +235,7 @@ bool asst::Controller::swipe(
     bool high_resolution_swipe_fix)
 {
     CHECK_EXIST(m_controller, false);
+    CHECK_EXIST(m_scale_proxy, false);
     return m_scale_proxy->swipe(
         r1,
         r2,
@@ -285,7 +296,7 @@ bool asst::Controller::connect(const std::string& adb_path, const std::string& a
 
     if (!m_controller->connect(adb_path, address, config)) {
         Log.error("connect failed");
-        m_controller = nullptr;
+        clear_info();
         return false;
     }
 
@@ -302,6 +313,7 @@ bool asst::Controller::connect(const std::string& adb_path, const std::string& a
     // try to find the fastest way
     if (!screencap()) {
         Log.error("Cannot find a proper way to screencap!");
+        clear_info();
         return false;
     }
 #endif
@@ -324,11 +336,13 @@ bool asst::Controller::connect(const std::string& adb_path, const std::string& a
     }
     catch (const std::exception& e) {
         Log.error("Cannot create controller proxy: {}", e.what());
+        clear_info();
         return false;
     }
 
     if (!m_scale_proxy) {
         Log.error("Cannot create controller proxy!");
+        clear_info();
         return false;
     }
 
@@ -361,6 +375,7 @@ bool asst::Controller::attach_window(
     // 连接时只需要获取画面，识别前的输入操作由任务截图执行。
     if (!screencap_for_preview()) {
         Log.error("Cannot screencap!");
+        clear_info();
         return false;
     }
 
@@ -383,11 +398,13 @@ bool asst::Controller::attach_window(
     }
     catch (const std::exception& e) {
         Log.error("Cannot create controller proxy: {}", e.what());
+        clear_info();
         return false;
     }
 
     if (!m_scale_proxy) {
         Log.error("Cannot create controller proxy!");
+        clear_info();
         return false;
     }
 
@@ -441,6 +458,11 @@ void asst::Controller::set_touch_mode(const TouchMode& mode) noexcept
 #ifdef __ANDROID__
     case TouchMode::Android:
         m_controller_type = ControllerType::MaaFwAndroidNative;
+        break;
+#endif
+#if ASST_WITH_FINEWINE
+    case TouchMode::FineWine:
+        m_controller_type = ControllerType::FineWine;
         break;
 #endif
     default:

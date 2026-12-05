@@ -214,6 +214,12 @@ bool asst::Assistant::set_instance_option(InstanceOptionKey key, const std::stri
             return true;
         }
 #endif
+#if ASST_WITH_FINEWINE
+        else if (constexpr std::string_view FineWine = "FineWine"; value == FineWine) {
+            m_ctrler->set_touch_mode(TouchMode::FineWine);
+            return true;
+        }
+#endif
         break;
     case InstanceOptionKey::DeploymentWithPause:
         if (constexpr std::string_view Enable = "1"; value == Enable) {
@@ -269,9 +275,7 @@ bool asst::Assistant::ctrl_connect(const std::string& adb_path, const std::strin
     m_thread_idle = false;
 
     bool ret = m_ctrler->connect(adb_path, address, config.empty() ? "General" : config);
-    if (ret) {
-        m_uuid = m_ctrler->get_uuid();
-    }
+    m_uuid = m_ctrler->get_uuid();
 
     m_thread_idle = true;
     return ret;
