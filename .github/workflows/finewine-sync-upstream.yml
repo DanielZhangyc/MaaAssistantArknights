@@ -1,0 +1,154 @@
+name: FineWine Sync Upstream
+
+on:
+  schedule:
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+    inputs:
+      target_ref:
+        description: 'Optional upstream tag or branch (defaults to latest stable release)'
+        required: false
+        type: string
+      dry_run:
+        description: 'Only check rebase without pushing or releasing'
+        type: boolean
+        default: false
+      force_release:
+        description: 'Force rebuilding and publishing release even if tag already exists'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: finewine-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    outputs:
+      should_release: ${{ steps.sync.outputs.should_release }}
+      release_tag: ${{ steps.sync.outputs.release_tag }}
+      release_ref: ${{ steps.sync.outputs.release_ref }}
+    steps:
+      - name: Checkout finewine branch
+        uses: actions/checkout@v4
+        with:
+          ref: finewine
+          fetch-depth: 0
+
+      - name: Sync upstream release and rebase finewine
+        id: sync
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream https://github.com/MaaAssistantArknights/MaaAssistantArknights.git
+          git fetch upstream dev-v2 --tags
+
+          if [ "${{ inputs.dry_run }}" != "true" ]; then
+            gh api -X POST "repos/${{ github.repository }}/merge-upstream" -f branch="dev-v2" \
+              || echo "Warning: merge-upstream for dev-v2 skipped (non-fatal)"
+          fi
+
+          TARGET="${{ inputs.target_ref }}"
+          if [ -z "$TARGET" ]; then
+            TARGET="$(gh release view --repo MaaAssistantArknights/MaaAssistantArknights --json tagName --jq '.tagName')"
+          fi
+          TARGET_SHA="$(git rev-parse "${TARGET}^{commit}")"
+          echo "Syncing finewine onto ${TARGET} (${TARGET_SHA})"
+
+          ORIG_HEAD="$(git rev-parse HEAD)"
+          NON_WF="$(git diff-tree --no-commit-id --name-only -r HEAD | grep -v '^\.github/workflows/' || true)"
+          if [ -z "$NON_WF" ]; then
+            CODE_TIP="$(git rev-parse HEAD~1)"
+          else
+            CODE_TIP="$ORIG_HEAD"
+          fi
+
+          PATCH_COMMITS="$(git rev-list --reverse "$CODE_TIP" --not --remotes=upstream --exclude='refs/tags/*finewine*' --tags='v[0-9]*')"
+          if [ -n "$PATCH_COMMITS" ]; then
+            FIRST_PATCH="$(printf '%s\n' "$PATCH_COMMITS" | head -n 1)"
+            OLD_BASE="$(git rev-parse "${FIRST_PATCH}^")"
+          else
+            OLD_BASE="$(git merge-base "$CODE_TIP" "$TARGET_SHA")"
+          fi
+
+          FINAL_HEAD="$ORIG_HEAD"
+          if [ "$OLD_BASE" = "$TARGET_SHA" ]; then
+            echo "finewine is already based on ${TARGET}."
+          else
+            git checkout -B finewine-sync "$CODE_TIP"
+            if git rebase --onto "$TARGET_SHA" "$OLD_BASE" finewine-sync; then
+              echo "Code rebase onto ${TARGET} succeeded cleanly."
+              # Preserve exact .github/workflows tree from ORIG_HEAD so net workflow diff is empty
+              # (GITHUB_TOKEN cannot modify .github/workflows/*).
+              git rm -rf --ignore-unmatch .github/workflows >/dev/null 2>&1 || true
+              git checkout "$ORIG_HEAD" -- .github/workflows
+              if ! git diff --cached --quiet; then
+                git commit -m "chore(finewine): keep only FineWine CI workflows"
+              fi
+              FINAL_HEAD="$(git rev-parse HEAD)"
+              if [ "${{ inputs.dry_run }}" != "true" ]; then
+                git push --force-with-lease="refs/heads/finewine:${ORIG_HEAD}" origin "finewine-sync:finewine"
+              fi
+            else
+              CONFLICTS="$(git diff --name-only --diff-filter=U || true)"
+              git rebase --abort || true
+              BODY=$(printf "Automated rebase of \`finewine\` onto \`%s\` hit conflicts.\n\nConflicted files:\n\`\`\`\n%s\n\`\`\`\n\nRun locally:\n\`\`\`bash\ngit fetch upstream --tags && git checkout finewine && git rebase --onto %s %s HEAD~1\n\`\`\`" "$TARGET" "$CONFLICTS" "$TARGET" "$OLD_BASE")
+              EXISTING="$(gh issue list --state open --search 'in:title "[FineWine Sync] Upstream rebase conflict"' --json number --jq '.[0].number // empty')"
+              if [ -n "$EXISTING" ]; then
+                gh issue comment "$EXISTING" --body "$BODY"
+              else
+                gh issue create --title "[FineWine Sync] Upstream rebase conflict (${TARGET})" --body "$BODY"
+              fi
+              exit 1
+            fi
+          fi
+
+          case "$TARGET" in
+            finewine-*) RELEASE_TAG="$TARGET" ;;
+            v*) RELEASE_TAG="finewine-${TARGET}" ;;
+            *) RELEASE_TAG="finewine-${TARGET//\//-}-$(git rev-parse --short "$TARGET_SHA")" ;;
+          esac
+
+          SHOULD_RELEASE="false"
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            echo "dry_run=true: skipping release."
+          elif [ "${{ inputs.force_release }}" = "true" ]; then
+            SHOULD_RELEASE="true"
+            echo "force_release=true: will publish ${RELEASE_TAG}."
+          else
+            if EXISTING_BODY="$(gh release view "$RELEASE_TAG" --json body --jq '.body' 2>/dev/null)"; then
+              if printf '%s' "$EXISTING_BODY" | grep -q '<!-- finewine-commit:'; then
+                if ! printf '%s' "$EXISTING_BODY" | grep -q "<!-- finewine-commit: ${FINAL_HEAD} -->"; then
+                  SHOULD_RELEASE="true"
+                  echo "Release ${RELEASE_TAG} commit changed; will rebuild and update."
+                else
+                  echo "Release ${RELEASE_TAG} is already up-to-date (${FINAL_HEAD})."
+                fi
+              else
+                echo "Release ${RELEASE_TAG} already exists (manual release); pass force_release=true to rebuild."
+              fi
+            else
+              SHOULD_RELEASE="true"
+              echo "Release ${RELEASE_TAG} does not exist yet; will build and publish."
+            fi
+          fi
+
+          echo "should_release=${SHOULD_RELEASE}" >> "$GITHUB_OUTPUT"
+          echo "release_tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
+          echo "release_ref=${FINAL_HEAD}" >> "$GITHUB_OUTPUT"
+
+  release:
+    needs: sync
+    if: needs.sync.outputs.should_release == 'true'
+    uses: ./.github/workflows/finewine-release.yml
+    with:
+      tag: ${{ needs.sync.outputs.release_tag }}
+      ref: ${{ needs.sync.outputs.release_ref }}
