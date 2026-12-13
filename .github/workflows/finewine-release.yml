@@ -1,0 +1,134 @@
+name: FineWine macOS arm64 Release
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. finewine-v6.23.3)'
+        required: true
+        type: string
+      ref:
+        description: 'Git ref or commit SHA to build'
+        required: false
+        type: string
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. finewine-v6.23.3)'
+        required: true
+        type: string
+      ref:
+        description: 'Optional Git ref or commit SHA to build (defaults to triggering ref)'
+        required: false
+        type: string
+  push:
+    tags:
+      - 'finewine-*'
+      - '*-finewine*'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: finewine-release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  build-maacore:
+    runs-on: macos-26
+    steps:
+      - name: Checkout MaaAssistantArknights
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+          path: MaaAssistantArknights
+
+      - name: Init MaaUtils submodule
+        working-directory: MaaAssistantArknights
+        run: git submodule update --init --depth 1 src/MaaUtils
+
+      - name: Checkout finewine_bridge from Endfield_FineWine
+        uses: actions/checkout@v4
+        with:
+          repository: DanielZhangyc/Endfield_FineWine
+          ref: feat/winemac-automation-bridge
+          sparse-checkout: bridge/finewine_bridge
+          path: Endfield_FineWine
+
+      - name: Ensure build tools
+        run: |
+          brew list ninja >/dev/null 2>&1 || brew install ninja
+          brew list cmake >/dev/null 2>&1 || brew install cmake
+
+      - name: Build libfinewine_bridge.dylib
+        run: |
+          cmake -S Endfield_FineWine/bridge/finewine_bridge \
+            -B Endfield_FineWine/bridge/finewine_bridge/build \
+            -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release
+          cmake --build Endfield_FineWine/bridge/finewine_bridge/build --target finewine_bridge
+
+      - name: Cache MaaDeps
+        uses: actions/cache@v4
+        with:
+          path: MaaAssistantArknights/src/MaaUtils/MaaDeps
+          key: maadeps-arm64-osx-${{ hashFiles('MaaAssistantArknights/tools/maadeps-download.py') }}
+
+      - name: Setup MaaDeps & Build MaaCore
+        working-directory: MaaAssistantArknights
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${{ inputs.tag || github.ref_name }}"
+          python3 tools/maadeps-download.py arm64-osx
+          cmake -B build-arm64 -G "Ninja Multi-Config" \
+            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+            -DBUILD_SMOKE_TEST=ON \
+            -DINSTALL_RESOURCE=ON \
+            -DWITH_FINEWINE_BRIDGE=ON \
+            -DFINEWINE_BRIDGE_DIR="$GITHUB_WORKSPACE/Endfield_FineWine/bridge/finewine_bridge" \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DMAA_HASH_VERSION="$TAG"
+          cmake --build build-arm64 --config Release --target MaaCore smoke_test -j
+          cmake --install build-arm64 --config Release --prefix install-arm64
+          ./install-arm64/smoke_test
+          make -f tools/xcframework.makefile all
+          test -f install-arm64/libMaaCore.dylib
+          test -f install-arm64/libfinewine_bridge.dylib
+          test -d install-arm64/resource/platform_diff/PC/resource
+          test -d build/MaaCore.xcframework
+          test -d build/finewine_bridge.xcframework
+
+      - name: Package & Publish Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          TAG="${{ inputs.tag || github.ref_name }}"
+          TARGET_COMMIT="$(git -C MaaAssistantArknights rev-parse HEAD)"
+          BRIDGE_COMMIT="$(git -C Endfield_FineWine rev-parse --short HEAD)"
+          ASSET="MaaCore-${TAG}-macos-arm64.tar.gz"
+          tar -czf "$ASSET" -C MaaAssistantArknights install-arm64 build
+
+          TITLE="MaaCore ${TAG} (macOS arm64 FineWine)"
+          NOTES=$(cat <<EOF
+          Release build of MaaCore + 7 xcframeworks with FineWine background automation bridge (\`Endfield_FineWine@${BRIDGE_COMMIT}\`).
+
+          <!-- finewine-commit: ${TARGET_COMMIT} -->
+          EOF
+          )
+
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh api -X PATCH "repos/${{ github.repository }}/git/refs/tags/${TAG}" \
+              -f sha="$TARGET_COMMIT" -F force=true >/dev/null 2>&1 || true
+            gh release upload "$TAG" "$ASSET" --repo "${{ github.repository }}" --clobber
+            gh release edit "$TAG" --repo "${{ github.repository }}" --title "$TITLE" --notes "$NOTES"
+          else
+            gh release create "$TAG" "$ASSET" \
+              --repo "${{ github.repository }}" \
+              --target "$TARGET_COMMIT" \
+              --title "$TITLE" \
+              --notes "$NOTES"
+          fi
