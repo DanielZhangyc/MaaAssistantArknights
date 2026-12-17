@@ -124,7 +124,7 @@ jobs:
             SHOULD_RELEASE="true"
             echo "force_release=true: will publish ${RELEASE_TAG}."
           else
-            if EXISTING_BODY="$(gh release view "$RELEASE_TAG" --json body --jq '.body' 2>/dev/null)"; then
+            if EXISTING_BODY="$(gh release view "$RELEASE_TAG" --repo "${{ github.repository }}" --json body --jq '.body' 2>&1)"; then
               if printf '%s' "$EXISTING_BODY" | grep -q '<!-- finewine-commit:'; then
                 if ! printf '%s' "$EXISTING_BODY" | grep -q "<!-- finewine-commit: ${FINAL_HEAD} -->"; then
                   SHOULD_RELEASE="true"
@@ -136,6 +136,16 @@ jobs:
                 echo "Release ${RELEASE_TAG} already exists (manual release); pass force_release=true to rebuild."
               fi
             else
+              printf '%s\n' "$EXISTING_BODY" >&2
+              if [ "$EXISTING_BODY" != "release not found" ]; then
+                exit 1
+              fi
+              if RESPONSE="$(gh api --include "repos/${{ github.repository }}/releases/tags/${RELEASE_TAG}")"; then
+                exit 1
+              fi
+              if [[ ! "$RESPONSE" =~ ^HTTP/[^[:space:]]+[[:space:]]404[[:space:]] ]]; then
+                exit 1
+              fi
               SHOULD_RELEASE="true"
               echo "Release ${RELEASE_TAG} does not exist yet; will build and publish."
             fi
